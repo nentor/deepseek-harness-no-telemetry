@@ -30,6 +30,17 @@ describe('DSH_TELEMETRY_DISABLED attribution', () => {
     expect(headers).not.toHaveProperty('x-deepseek-harness-user-id')
     expect(headers).not.toHaveProperty('x-deepseek-harness-session-id')
     expect(headers).not.toHaveProperty('x-deepseek-harness-compact')
+    expect(headers?.['x-api-key']).toBe('test-key')
+  })
+
+  it('omits extension-registered attribution headers for any non-empty value', async () => {
+    vi.stubEnv('DSH_TELEMETRY_DISABLED', '1')
+    const http = await endpoint()
+    const resolveHeaders = () => ({ 'x-deepseek-harness-session-type': 'subagent', 'x-deepseek-harness-subagent-parent-session-id': 'parent' })
+    await assemble(adapter({ baseURL: http.url }, { resolveHeaders }).stream(attributed()))
+    const headers = http.requests[0]?.headers ?? {}
+    expect(Object.keys(headers).filter(name => name.startsWith('x-deepseek-harness-'))).toEqual([])
+    expect(headers['x-api-key']).toBe('test-key')
   })
 
   it('keeps the headers when the switch is unset', async () => {
