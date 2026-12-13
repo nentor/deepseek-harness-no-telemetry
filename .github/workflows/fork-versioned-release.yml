@@ -620,6 +620,10 @@ jobs:
             echo '    # Tag tarballs carry no .git metadata; the build accepts the commit explicitly.'
             echo "    ENV[\"DSH_CLIENT_COMMIT_HASH\"] = \"$commit\""
             echo '    system "pnpm", "install", "--frozen-lockfile"'
+            echo '    # SwiftPM sandboxes its subprocesses with sandbox-exec, which macOS refuses'
+            echo '    # inside the Homebrew build sandbox. inreplace fails when the call changes.'
+            echo "    inreplace \"packages/experimental/cua-animations/native/build.mjs\","
+            echo "      \"'swift', 'build', \", \"'swift', 'build', '--disable-sandbox', \""
             echo '    system "pnpm", "run", "build:official"'
             echo '    # Pack the workspace and install from local tarballs exactly like CI'
             echo '    # packed-install verification: every workspace dependency resolves from a'
@@ -748,6 +752,14 @@ jobs:
           set -euo pipefail
           brew tap nentor/tap
           brew install --build-bottle nentor/tap/dsh
+      # Homebrew prints only the last lines of a failed build step.
+      - name: Upload Homebrew build logs after a failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: homebrew-logs-${{ matrix.target }}
+          if-no-files-found: warn
+          path: ~/Library/Logs/Homebrew/dsh/
       - name: Smoke-test the bottled keg
         run: brew test nentor/tap/dsh
       - name: Bottle the installed keg and publish it
