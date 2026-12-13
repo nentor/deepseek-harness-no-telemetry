@@ -236,8 +236,15 @@ jobs:
             workspace-root: D:\dshrepo
             asset-path: D:/dshrepo/apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts/*.exe
             asset-filter: exe
+            # The windows-latest MSVC (VS 2026) rejects <experimental/coroutine>,
+            # which C++/WinRT includes when app-cast compiles with /std:c++17.
+            # MSVC appends _CL_ to every cl command line, so the documented
+            # opt-in applies without editing upstream's build script.
+            msvc-extra-flags: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
+    env:
+      _CL_: ${{ matrix.msvc-extra-flags }}
     steps:
       - uses: actions/checkout@v4
         with:
