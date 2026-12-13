@@ -310,6 +310,16 @@ jobs:
       - name: Package
         working-directory: ${{ matrix.workspace-root }}
         run: pnpm --filter @deepseek-ai/dsh-desktop run ${{ matrix.script }}
+      # The packaging log names this directory as the failure's evidence; keep it
+      # after the runner is discarded.
+      - name: Upload packaging evidence after a failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaging-evidence-${{ matrix.target }}
+          if-no-files-found: warn
+          include-hidden-files: true
+          path: ${{ matrix.workspace-root }}/apps/desktop/.desktop-build/packaging-runs/
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.target }}
