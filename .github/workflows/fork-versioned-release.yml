@@ -316,9 +316,19 @@ jobs:
         working-directory: ${{ matrix.workspace-root }}
         run: |
           set -euo pipefail
+          # The helper's Swift 6 sources need the Xcode 26 compiler; the image
+          # defaults to Xcode 16. Only this step switches, through DEVELOPER_DIR.
+          xcode=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -z "$xcode" ]; then
+            echo '::error::No Xcode 26 on this runner; the Computer Use helper cannot compile.'
+            exit 1
+          fi
+          export DEVELOPER_DIR="$xcode/Contents/Developer"
+          echo "Building with $xcode"
           arch='${{ matrix.target == 'mac-x64' && 'x86_64' || 'arm64' }}'
           pnpm --filter @deepseek-ai/dsh-cua-macos run build:native --arch "$arch" --identity -
-          dir="packages/experimental/cua-macos/native/bin/darwin-${{ matrix.target == 'mac-x64' && 'x64' || 'arm64' }}"
+          package=$(pnpm --filter @deepseek-ai/dsh-cua-macos exec pwd)
+          dir="$package/native/bin/darwin-${{ matrix.target == 'mac-x64' && 'x64' || 'arm64' }}"
           test -f "$dir/current.json"
           app=$(find "$dir" -maxdepth 3 -name 'DSH Computer Use.app' -type d | head -1)
           test -n "$app"
@@ -639,7 +649,9 @@ jobs:
             echo '    system "pnpm", "install", "--frozen-lockfile"'
             echo '    # SwiftPM sandboxes its subprocesses with sandbox-exec, which macOS refuses'
             echo '    # inside the Homebrew build sandbox. inreplace fails when the call changes.'
-            echo "    inreplace \"packages/experimental/cua-animations/native/build.mjs\","
+            echo '    animator = Dir["packages/*/cua-animations/native/build.mjs"]'
+            echo '    raise "expected one cua-animations build script, found #{animator.length}" if animator.length != 1'
+            echo "    inreplace animator.first,"
             echo "      \"'swift', 'build', \", \"'swift', 'build', '--disable-sandbox', \""
             echo '    system "pnpm", "run", "build:official"'
             echo '    # Pack the workspace and install from local tarballs exactly like CI'
