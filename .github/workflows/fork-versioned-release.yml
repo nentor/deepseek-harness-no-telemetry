@@ -231,7 +231,10 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -version
-          package=$(pnpm --filter @deepseek-ai/dsh-cua-macos exec pwd)
+          # pnpm exec also writes workspace warnings to stdout; git prints only the path.
+          manifest=$(git ls-files 'packages/*/cua-macos/package.json')
+          test "$(printf '%s\n' "$manifest" | grep -c .)" = 1
+          package="$PWD/$(dirname "$manifest")"
           for arch in arm64 x86_64; do
             pnpm --filter @deepseek-ai/dsh-cua-macos run build:native --arch "$arch" --identity -
           done
@@ -363,7 +366,10 @@ jobs:
         working-directory: ${{ matrix.workspace-root }}
         run: |
           set -euo pipefail
-          package=$(pnpm --filter @deepseek-ai/dsh-cua-macos exec pwd)
+          # pnpm exec also writes workspace warnings to stdout; git prints only the path.
+          manifest=$(git ls-files 'packages/*/cua-macos/package.json')
+          test "$(printf '%s\n' "$manifest" | grep -c .)" = 1
+          package="$PWD/$(dirname "$manifest")"
           dir="darwin-${{ matrix.target == 'mac-x64' && 'x64' || 'arm64' }}"
           mkdir -p "$package/native/bin"
           tar -xzf "$RUNNER_TEMP/computer-use-helper/computer-use-helper.tgz" -C "$package/native/bin" "$dir"
