@@ -206,9 +206,54 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
+  # Upstream stages a notarized helper from its signing pipeline; this fork has
+  # no Apple Developer ID, so it ships the release helper ad-hoc signed. macOS
+  # ties Accessibility and Screen Recording grants to the signature, so users
+  # re-grant them after each update. The helper's Swift 6 sources compile only
+  # with the macos-26 image's Xcode; the package legs stay on macos-15.
+  computer-use-helper:
+    name: Build the Computer Use helper
+    needs: prepare
+    if: ${{ !inputs.bottles_only && (inputs.dry_run || (needs.prepare.outputs.exists != 'true' && needs.prepare.outputs.upstream_exists == 'true')) }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+      - uses: pnpm/action-setup@v5.0.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.PRIMARY_NODE_VERSION }}
+      - name: Install
+        run: pnpm install --frozen-lockfile
+      - name: Build the ad-hoc signed helper for both architectures
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          package=$(pnpm --filter @deepseek-ai/dsh-cua-macos exec pwd)
+          for arch in arm64 x86_64; do
+            pnpm --filter @deepseek-ai/dsh-cua-macos run build:native --arch "$arch" --identity -
+          done
+          for dir in darwin-arm64 darwin-x64; do
+            test -f "$package/native/bin/$dir/current.json"
+            app=$(find "$package/native/bin/$dir" -maxdepth 3 -name 'DSH Computer Use.app' -type d | head -1)
+            test -n "$app"
+            /usr/bin/codesign --verify --strict --deep "$app"
+            echo "Built $app"
+          done
+          # A tarball keeps the bundle's symlinks and executable bits, which
+          # artifact uploads drop.
+          tar -czf "$RUNNER_TEMP/computer-use-helper.tgz" -C "$package/native/bin" darwin-arm64 darwin-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: computer-use-helper
+          if-no-files-found: error
+          path: ${{ runner.temp }}/computer-use-helper.tgz
+
   package:
     name: Package ${{ matrix.target }}
-    needs: prepare
+    needs: [prepare, computer-use-helper]
     if: ${{ !inputs.bottles_only && (inputs.dry_run || (needs.prepare.outputs.exists != 'true' && needs.prepare.outputs.upstream_exists == 'true')) }}
     strategy:
       fail-fast: false
@@ -307,30 +352,23 @@ jobs:
       - name: Build artifacts
         working-directory: ${{ matrix.workspace-root }}
         run: pnpm run build:artifacts
-      # Upstream stages a notarized helper from its signing pipeline; this fork
-      # has no Apple Developer ID, so it ships the release helper ad-hoc signed.
-      # macOS ties Accessibility and Screen Recording grants to the signature,
-      # so users re-grant them after each update.
-      - name: Build the ad-hoc signed Computer Use helper
+      - name: Download the Computer Use helper
+        if: ${{ startsWith(matrix.target, 'mac-') }}
+        uses: actions/download-artifact@v4
+        with:
+          name: computer-use-helper
+          path: ${{ runner.temp }}/computer-use-helper
+      - name: Stage the Computer Use helper
         if: ${{ startsWith(matrix.target, 'mac-') }}
         working-directory: ${{ matrix.workspace-root }}
         run: |
           set -euo pipefail
-          # The helper's Swift 6 sources need the Xcode 26 compiler; the image
-          # defaults to Xcode 16. Only this step switches, through DEVELOPER_DIR.
-          xcode=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
-          if [ -z "$xcode" ]; then
-            echo '::error::No Xcode 26 on this runner; the Computer Use helper cannot compile.'
-            exit 1
-          fi
-          export DEVELOPER_DIR="$xcode/Contents/Developer"
-          echo "Building with $xcode"
-          arch='${{ matrix.target == 'mac-x64' && 'x86_64' || 'arm64' }}'
-          pnpm --filter @deepseek-ai/dsh-cua-macos run build:native --arch "$arch" --identity -
           package=$(pnpm --filter @deepseek-ai/dsh-cua-macos exec pwd)
-          dir="$package/native/bin/darwin-${{ matrix.target == 'mac-x64' && 'x64' || 'arm64' }}"
-          test -f "$dir/current.json"
-          app=$(find "$dir" -maxdepth 3 -name 'DSH Computer Use.app' -type d | head -1)
+          dir="darwin-${{ matrix.target == 'mac-x64' && 'x64' || 'arm64' }}"
+          mkdir -p "$package/native/bin"
+          tar -xzf "$RUNNER_TEMP/computer-use-helper/computer-use-helper.tgz" -C "$package/native/bin" "$dir"
+          test -f "$package/native/bin/$dir/current.json"
+          app=$(find "$package/native/bin/$dir" -maxdepth 3 -name 'DSH Computer Use.app' -type d | head -1)
           test -n "$app"
           /usr/bin/codesign --verify --strict --deep "$app"
           echo "Staged $app"
