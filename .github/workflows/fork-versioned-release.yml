@@ -307,6 +307,23 @@ jobs:
       - name: Build artifacts
         working-directory: ${{ matrix.workspace-root }}
         run: pnpm run build:artifacts
+      # Upstream stages a notarized helper from its signing pipeline; this fork
+      # has no Apple Developer ID, so it ships the release helper ad-hoc signed.
+      # macOS ties Accessibility and Screen Recording grants to the signature,
+      # so users re-grant them after each update.
+      - name: Build the ad-hoc signed Computer Use helper
+        if: ${{ startsWith(matrix.target, 'mac-') }}
+        working-directory: ${{ matrix.workspace-root }}
+        run: |
+          set -euo pipefail
+          arch='${{ matrix.target == 'mac-x64' && 'x86_64' || 'arm64' }}'
+          pnpm --filter @deepseek-ai/dsh-cua-macos run build:native --arch "$arch" --identity -
+          dir="packages/experimental/cua-macos/native/bin/darwin-${{ matrix.target == 'mac-x64' && 'x64' || 'arm64' }}"
+          test -f "$dir/current.json"
+          app=$(find "$dir" -maxdepth 3 -name 'DSH Computer Use.app' -type d | head -1)
+          test -n "$app"
+          /usr/bin/codesign --verify --strict --deep "$app"
+          echo "Staged $app"
       - name: Package
         working-directory: ${{ matrix.workspace-root }}
         run: pnpm --filter @deepseek-ai/dsh-desktop run ${{ matrix.script }}
