@@ -269,7 +269,9 @@ jobs:
             asset-path: apps/desktop/.desktop-build/targets/mac-arm64/unsigned-artifacts/*.dmg
             asset-filter: dmg
           - target: mac-x64
-            os: macos-15
+            # A native Intel runner: under Rosetta on arm64 runners, the x64
+            # packaged-runtime smokes outlast their fixed budgets.
+            os: macos-15-intel
             script: package:mac:x64:unsigned
             workspace-root: .
             asset-path: apps/desktop/.desktop-build/targets/mac-x64/unsigned-artifacts/*.dmg
@@ -309,7 +311,7 @@ jobs:
           mkdir -p /d/dshrepo
           mv "$GITHUB_WORKSPACE"/* /d/dshrepo/
       - name: Enable Rosetta for the x64 target runtime
-        if: ${{ matrix.target == 'mac-x64' }}
+        if: ${{ matrix.target == 'mac-x64' && runner.arch == 'ARM64' }}
         run: /usr/sbin/softwareupdate --install-rosetta --agree-to-license
       - name: Write the local unsigned packaging settings
         working-directory: ${{ matrix.workspace-root }}
