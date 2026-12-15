@@ -582,8 +582,26 @@ jobs:
             echo "No-telemetry fork of DeepSeek Harness $version (upstream-identical version; telemetry removed at the source)."
             echo ""
             echo "Install: \`brew tap nentor/tap && brew install --cask deepseek-harness\` (Desktop + CLI) or \`brew install dsh\` (CLI only)."
-            echo "Desktop builds are unsigned: clear quarantine before first launch (see tap caveats)."
             echo "Intel Mac CLI: use the formula (source build); Apple Silicon pours a bottle when published, otherwise builds from source. Prebuilt CLI bundles ship mac-arm64 and win-x64."
+            cat <<'NOTES'
+
+          ### Opening the unsigned desktop app
+
+          The app and its Computer Use helper are ad-hoc signed, not notarized, so macOS refuses to open them ("Apple could not verify…") while the download quarantine flag is set.
+
+          - **Homebrew:** the cask clears the flag after every install and upgrade.
+          - **DMG download:** after copying the app to Applications, run:
+
+            ```sh
+            xattr -dr com.apple.quarantine "/Applications/DeepSeek Harness.app"
+            xattr -dr com.apple.quarantine "$HOME/Library/Application Support/DeepSeek Harness/Computer Use"
+            ```
+
+            The second command is needed only if Computer Use was started before the first: the app copies its helper there, and the copy keeps the flag.
+
+          Computer Use asks for Accessibility and Screen Recording again after each update, because each build has a new ad-hoc signature.
+
+          NOTES
             if [ -n "$upstream_notes" ]; then
               echo ""
               echo "---"
@@ -651,7 +669,23 @@ jobs:
             echo '  homepage "https://github.com/nentor/deepseek-harness-no-telemetry"'
             echo '  app "DeepSeek Harness.app"'
             echo '  binary "#{appdir}/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh", target: "dsh"'
-            echo '  caveats "Unsigned build: clear quarantine before first launch: xattr -dr com.apple.quarantine /Applications/DeepSeek Harness.app"'
+            # The app and its Computer Use helper are ad-hoc signed, so Gatekeeper
+            # blocks them while Homebrew's quarantine flag is set. The app copies
+            # the helper under Application Support, carrying the flag along.
+            echo '  postflight_steps do'
+            echo '    run "/usr/bin/xattr",'
+            echo '        args:           ["-dr", "com.apple.quarantine", "{{appdir}}/DeepSeek Harness.app"],'
+            echo '        writable_paths: ["DeepSeek Harness.app"],'
+            echo '        writable_base:  :appdir'
+            echo '    run "/usr/bin/xattr",'
+            echo '        args:           ["-dr", "com.apple.quarantine",'
+            echo '                         "/Users/{{user}}/Library/Application Support/DeepSeek Harness/Computer Use"],'
+            echo '        writable_paths: ["Library/Application Support/DeepSeek Harness/Computer Use"],'
+            echo '        writable_base:  :home,'
+            echo '        must_succeed:   false,'
+            echo '        print_stderr:   false'
+            echo '  end'
+            echo '  caveats "Unsigned build: this cask clears the quarantine flag after install. If macOS still blocks the app or DSH Computer Use, run: xattr -dr com.apple.quarantine \"/Applications/DeepSeek Harness.app\" \"$HOME/Library/Application Support/DeepSeek Harness/Computer Use\""'
             echo 'end'
           } > cask.rb
           cat cask.rb
