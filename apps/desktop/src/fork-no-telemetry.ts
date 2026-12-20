@@ -9,3 +9,5 @@
  */
 
 process.env.DSH_TELEMETRY_DISABLED = '1'
+
+export {}
