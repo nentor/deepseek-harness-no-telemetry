@@ -356,6 +356,9 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Build artifacts
         working-directory: ${{ matrix.workspace-root }}
+        # The computer-use-helper job builds the macOS helper with Xcode 26; packaging builds the Windows helper.
+        env:
+          DSH_SKIP_CUA_HELPER_BUILD: '1'
         run: pnpm run build:artifacts
       - name: Download the Computer Use helper
         if: ${{ startsWith(matrix.target, 'mac-') }}
@@ -451,6 +454,9 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Build the official CLI closure
         working-directory: ${{ matrix.workspace-root }}
+        # An official macOS helper build requires a Developer ID identity; the CLI tarball ships no helper.
+        env:
+          DSH_SKIP_CUA_HELPER_BUILD: '1'
         run: pnpm run build:official
       - name: Pack the release families
         working-directory: ${{ matrix.workspace-root }}
@@ -733,6 +739,8 @@ jobs:
             echo '    raise "expected one cua-animations build script, found #{animator.length}" if animator.length != 1'
             echo "    inreplace animator.first,"
             echo "      \"'swift', 'build', \", \"'swift', 'build', '--disable-sandbox', \""
+            echo '    # An official macOS helper build requires a Developer ID identity.'
+            echo '    ENV["DSH_SKIP_CUA_HELPER_BUILD"] = "1"'
             echo '    system "pnpm", "run", "build:official"'
             echo '    # Pack the workspace and install from local tarballs exactly like CI'
             echo '    # packed-install verification: every workspace dependency resolves from a'
