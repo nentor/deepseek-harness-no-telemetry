@@ -1,12 +1,22 @@
 name: Fork Upstream Sync
 
-# Merge upstream master into this fork while retaining the no-telemetry patches.
-# Versioned releases are built separately by fork-versioned-release.yml.
+# Merge upstream master into this fork, verify the merge keeps telemetry off,
+# and push it. Versioned releases are built separately by
+# fork-versioned-release.yml from whatever this workflow pushes.
 #
-# GITHUB_TOKEN may never push .github/workflows, so a merge that carries
-# upstream workflow edits is pushed without them and this fork keeps its own CI
-# definitions. A token with the Workflows permission (FORK_SYNC_TOKEN, or the
-# existing FORK_TAP_TOKEN when it also covers this repository) mirrors them.
+# The merge is pushed only after these checks pass on the merged tree:
+#   - recorded sessions regenerate and differ from upstream only by the
+#     session-log upload events the fork never emits;
+#   - the fork telemetry, package-review, attribution, and egress specs pass,
+#     so an unreviewed upstream package stops the sync instead of shipping;
+#   - the egress tripwire and build:check pass.
+# Otherwise the run fails, which sends GitHub's failed-workflow notification,
+# the attempted merge goes to the sync/upstream branch, and the run summary
+# states what needs attention.
+#
+# The fork keeps its own .github/workflows: upstream's CI definitions are
+# dropped at merge time, so the push never needs the Workflows permission and
+# the release workflows keep the fork's definitions.
 
 on:
   schedule:
@@ -17,36 +27,33 @@ on:
 
 permissions:
   contents: write
-  # The sync job pushes upstream merges that routinely touch workflow files.
-  # That push requires Settings → Actions → General → Workflow permissions →
-  # Read and write; `workflows` is not a valid permissions key.
 
 concurrency:
   group: fork-upstream-sync
   cancel-in-progress: false
 
+env:
+  PRIMARY_NODE_VERSION: '24'
+  SYNC_BRANCH: sync/upstream
+
 jobs:
   sync:
     name: Sync master against upstream
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          # Upstream edits .github/workflows regularly, and GITHUB_TOKEN may
-          # never push workflow files. Either secret needs Contents write here
-          # and Workflows write to carry upstream's CI definitions.
           token: ${{ secrets.FORK_SYNC_TOKEN || secrets.FORK_TAP_TOKEN || github.token }}
       - name: Configure a generic git identity for the automated merge
         run: |
           git config user.name 'desktop-release-bot'
           git config user.email 'desktop-release-bot@localhost'
-          # The fork keeps generated snapshots on conflict (snapshots/** merge=ours
-          # in .gitattributes); the driver definition lives in git config, so
-          # register it here before merging.
+          # snapshots/** merge=ours in .gitattributes needs its driver in git config.
           git config merge.ours.driver true
       - name: Fetch upstream
+        id: fetch
         run: |
           set -euo pipefail
           git remote add upstream https://github.com/deepseek-ai/deepseek-harness.git
@@ -61,42 +68,157 @@ jobs:
             echo "::error::Fetched $(git rev-parse upstream/master) while upstream advertises $advertised."
             exit 1
           fi
+          echo "upstream=$advertised" >> "$GITHUB_OUTPUT"
       - name: Merge upstream master
         id: merge
         run: |
-          if git merge --no-edit upstream/master; then
-            if [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/master)" ]; then
-              echo 'Upstream already merged: no new commit.'
-            else
-              echo 'merged=true' >> "$GITHUB_OUTPUT"
-            fi
-          else
+          set -uo pipefail
+          fork_before=$(git rev-parse HEAD)
+          git merge --no-edit --no-commit --no-ff upstream/master > "$RUNNER_TEMP/merge.log" 2>&1
+          cat "$RUNNER_TEMP/merge.log"
+          # Keep the fork's CI definitions; this also resolves conflicts there.
+          git rm -rq --cached --ignore-unmatch .github/workflows
+          rm -rf .github/workflows
+          git checkout "$fork_before" -- .github/workflows
+          # Take upstream's deletion of a snapshot file the fork had edited
+          # (merge=ours covers only edits on both sides); regeneration follows.
+          git status --porcelain=v1 -z | while IFS= read -r -d '' entry; do
+            state=${entry:0:2}; path=${entry:3}
+            case "$state:$path" in
+              UD:snapshots/*) git rm -q -- "$path" ;;
+              DU:snapshots/*) git add -- "$path" ;;
+            esac
+          done
+          conflicted=$(git diff --name-only --diff-filter=U)
+          if [ -n "$conflicted" ]; then
+            {
+              echo 'conflicted<<EOF'
+              echo "$conflicted"
+              echo 'EOF'
+            } >> "$GITHUB_OUTPUT"
             git merge --abort
-            echo '::error::Upstream merge conflicts with the fork changes. Re-run locally, resolve, commit, and push.'
+            echo "::error::Upstream merge conflicts with the fork in: $(echo $conflicted)"
             exit 1
           fi
-      - name: Push the synced master
-        if: ${{ steps.merge.outputs.merged == 'true' }}
-        run: |
-          if push_output=$(git push origin "master:master" 2>&1); then
-            echo "$push_output"
-            echo '::notice::Synced the fork master.'
+          if git diff --cached --quiet && [ "$(git rev-parse upstream/master)" = "$(git merge-base HEAD upstream/master)" ]; then
+            git merge --abort 2>/dev/null || true
+            echo 'Upstream already merged: no new commit.'
             exit 0
           fi
-          echo "$push_output"
-          if ! grep -q 'without `workflows` permission' <<<"$push_output"; then
-            echo '::error::Push rejected; re-run once the remote state is reconciled.'
+          git commit --quiet --no-edit
+          echo 'merged=true' >> "$GITHUB_OUTPUT"
+      - uses: pnpm/action-setup@v5.0.0
+        if: ${{ steps.merge.outputs.merged == 'true' }}
+      - uses: actions/setup-node@v4
+        if: ${{ steps.merge.outputs.merged == 'true' }}
+        with:
+          node-version: ${{ env.PRIMARY_NODE_VERSION }}
+      - name: Configure the pnpm store cache
+        id: pnpm-store
+        if: ${{ steps.merge.outputs.merged == 'true' }}
+        run: |
+          echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+          echo "key=$(shasum -a 256 pnpm-lock.yaml | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        if: ${{ steps.merge.outputs.merged == 'true' }}
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-pnpm-${{ steps.pnpm-store.outputs.key }}
+      - name: Install
+        id: install
+        if: ${{ steps.merge.outputs.merged == 'true' }}
+        run: pnpm install --frozen-lockfile
+      - name: Review new upstream packages
+        id: review
+        if: ${{ steps.merge.outputs.merged == 'true' }}
+        run: pnpm exec vitest run packages/bundle/base/tests/fork-reviewed-packages.spec.ts
+      - name: Build artifacts
+        id: build
+        if: ${{ steps.merge.outputs.merged == 'true' }}
+        run: pnpm run build:artifacts
+      - name: Regenerate recorded sessions
+        id: snapshots
+        if: ${{ steps.merge.outputs.merged == 'true' }}
+        run: |
+          set -euo pipefail
+          pnpm run test:snapshot:refresh
+          node scripts/fork-sync/verify-snapshot-drift.mjs upstream/master
+          git add -A snapshots
+          if ! git diff --cached --quiet; then
+            git commit --quiet -m 'test(fork): refresh recorded sessions after the upstream merge' \
+              -m 'They differ from upstream only by the omitted session-log-deepseek delivery events.'
+          fi
+      - name: Run the fork no-telemetry specs
+        id: specs
+        if: ${{ steps.merge.outputs.merged == 'true' }}
+        run: |
+          pnpm exec vitest run \
+            packages/bundle/base/tests/fork-telemetry.spec.ts \
+            packages/bundle/base/tests/fork-egress.spec.ts \
+            packages/llm/llm-deepseek/tests/no-telemetry.spec.ts \
+            apps/desktop/tests/fork-no-telemetry.spec.ts \
+            scripts/verify-merge-drivers.spec.ts \
+            scripts/egress-trap/egress-trap.spec.ts
+      - name: Run the egress tripwire
+        id: egress
+        if: ${{ steps.merge.outputs.merged == 'true' }}
+        run: pnpm run egress-trap
+      - name: Type-check the merged tree
+        id: check
+        if: ${{ steps.merge.outputs.merged == 'true' }}
+        run: pnpm run build:check
+      - name: Push the synced master
+        id: push
+        if: ${{ steps.merge.outputs.merged == 'true' }}
+        run: |
+          if ! git push origin HEAD:master; then
+            echo '::error::Push rejected; master moved during the sync. The next run retries.'
             exit 1
           fi
-          # Upstream edited .github/workflows, which GITHUB_TOKEN may not push.
-          # Keep this fork's CI definitions, drop upstream's edits, and push the
-          # merge; the release workflows never use upstream's CI files.
-          rm -rf .github/workflows
-          git checkout HEAD^1 -- .github/workflows
-          git add -A .github/workflows
-          git commit --quiet --amend --no-edit
-          if ! git push origin "master:master"; then
-            echo '::error::Push rejected after dropping upstream workflow edits.'
-            exit 1
+          echo '::notice::Synced the fork master.'
+      - name: Keep the attempted merge for inspection
+        if: ${{ failure() && steps.merge.outputs.merged == 'true' }}
+        run: |
+          git fetch --no-tags origin "+refs/heads/${SYNC_BRANCH}:refs/remotes/origin/${SYNC_BRANCH}" 2>/dev/null || true
+          git push --force-with-lease="refs/heads/${SYNC_BRANCH}" origin "HEAD:refs/heads/${SYNC_BRANCH}"
+      - name: Summarize the outcome
+        id: report
+        if: ${{ always() }}
+        env:
+          CONFLICTED: ${{ steps.merge.outputs.conflicted }}
+        run: |
+          outcome=synced
+          detail=''
+          if [ '${{ steps.merge.outputs.merged }}' != 'true' ] && [ '${{ steps.merge.outcome }}' = 'success' ]; then outcome=current
+          elif [ '${{ steps.fetch.outcome }}' = 'failure' ]; then outcome=failed; detail='Fetching upstream failed.'
+          elif [ -n "$CONFLICTED" ]; then outcome=failed; detail=$(printf 'The merge conflicts in:\n\n%s' "$(sed 's/^/- `/; s/$/`/' <<<"$CONFLICTED")")
+          elif [ '${{ steps.merge.outcome }}' = 'failure' ]; then outcome=failed; detail='The merge step failed.'
+          elif [ '${{ steps.install.outcome }}' = 'failure' ]; then outcome=failed; detail='`pnpm install` failed on the merged tree.'
+          elif [ '${{ steps.review.outcome }}' = 'failure' ]; then outcome=failed; detail='Upstream added packages that reach a shipped app. Review each for network calls, then list it in `packages/bundle/base/tests/fork-reviewed-packages.json` or disable its rows in the bundle `cordis.fork.patch.yml`.'
+          elif [ '${{ steps.build.outcome }}' = 'failure' ]; then outcome=failed; detail='`build:artifacts` failed on the merged tree.'
+          elif [ '${{ steps.snapshots.outcome }}' = 'failure' ]; then outcome=failed; detail='Regenerated recorded sessions fail or differ from upstream beyond the omitted upload events.'
+          elif [ '${{ steps.specs.outcome }}' = 'failure' ]; then outcome=failed; detail='A fork no-telemetry spec failed.'
+          elif [ '${{ steps.egress.outcome }}' = 'failure' ]; then outcome=failed; detail='The egress tripwire failed.'
+          elif [ '${{ steps.check.outcome }}' = 'failure' ]; then outcome=failed; detail='`build:check` failed on the merged tree.'
+          elif [ '${{ steps.push.outcome }}' = 'failure' ]; then outcome=failed; detail='Pushing master failed.'
+          elif [ '${{ job.status }}' != 'success' ]; then outcome=failed; detail='The sync job failed.'
           fi
-          echo '::warning::Synced the fork master without upstream workflow edits; the sync token lacks the Workflows permission.'
+          upstream='${{ steps.fetch.outputs.upstream }}'
+          {
+            case "$outcome" in
+              current) echo "Upstream \`${upstream:0:10}\` is already merged." ;;
+              synced) echo "Synced upstream \`${upstream:0:10}\` into master." ;;
+              failed)
+                echo '## Upstream sync needs attention'
+                echo
+                echo "$detail"
+                echo
+                echo "Upstream: \`${upstream:0:10}\`. The attempted merge, when one exists, is on the \`$SYNC_BRANCH\` branch. Reproduce locally with:"
+                echo
+                echo '```sh'
+                echo 'git fetch upstream master'
+                echo 'git -c merge.ours.driver=true merge upstream/master'
+                echo '```'
+                ;;
+            esac
+          } >> "$GITHUB_STEP_SUMMARY"

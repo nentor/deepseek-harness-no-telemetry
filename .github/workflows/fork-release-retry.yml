@@ -1,0 +1,76 @@
+name: Fork release retry
+
+# Rerun a failed versioned release when every failed job failed for a known
+# GitHub infrastructure reason: no hosted runner acquired, a network fetch
+# reset, or an artifact service timeout. A job that failed only because such a
+# job did not finish counts with it. At most two reruns follow one release run.
+# Any other failure, or one that persists after the reruns, fails this run,
+# which sends GitHub's failed-workflow notification, and its summary names the
+# failed jobs.
+
+on:
+  workflow_run:
+    workflows: ['Fork versioned release']
+    types: [completed]
+
+permissions:
+  actions: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  RUN_ID: ${{ github.event.workflow_run.id }}
+  ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+  RUN_URL: ${{ github.event.workflow_run.html_url }}
+  MAX_ATTEMPTS: '3'
+
+jobs:
+  triage:
+    name: Retry or report the release run
+    if: ${{ github.event.workflow_run.conclusion == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Classify failed jobs and act
+        run: |
+          set -euo pipefail
+          infrastructure='not acquired by Runner|TypeError: fetch failed|Failed to CreateArtifact|Request timeout: /twirp|ECONNRESET|ETIMEDOUT|socket hang up|502 Bad Gateway|503 Service Unavailable|lost communication with the server'
+          dependent='its packaging leg did not finish'
+          # A blocked sync already fails its own run with the reason.
+          sync_blocked='The upstream sync failed'
+          failed=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" --paginate \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | "\(.id)\t\(.name)"')
+          retryable=0
+          blocking=''
+          while IFS=$'\t' read -r job name; do
+            [ -n "$job" ] || continue
+            evidence=$( { gh api "repos/$GH_REPO/check-runs/$job/annotations" --jq '.[].message' 2>/dev/null || true
+                          gh run view --job "$job" --log 2>/dev/null | tail -n 400 || true; } )
+            if grep -q "$sync_blocked" <<<"$evidence"; then
+              echo "::notice::The upstream sync is blocked; its failed run states why."
+              exit 0
+            elif grep -Eq "$infrastructure" <<<"$evidence"; then
+              echo "Infrastructure failure: $name"
+              retryable=$((retryable + 1))
+            elif grep -Eq "$dependent" <<<"$evidence"; then
+              echo "Failed because another job did not finish: $name"
+            else
+              echo "::warning::Not an infrastructure failure: $name"
+              blocking="$blocking- $name"$'\n'
+            fi
+          done <<<"$failed"
+
+          if [ -z "$blocking" ] && [ "$retryable" -gt 0 ] && [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; then
+            echo "::notice::Rerunning the failed jobs of attempt $ATTEMPT."
+            gh run rerun "$RUN_ID" --failed
+            exit 0
+          fi
+
+          if [ -n "$blocking" ]; then
+            reason=$(printf 'These jobs failed for a reason other than GitHub infrastructure:\n\n%s' "$blocking")
+          else
+            reason="Infrastructure failures persisted after $ATTEMPT attempts."
+          fi
+          printf '## Versioned release needs attention\n\n%s\n\nRun: %s (attempt %s)\n' "$reason" "$RUN_URL" "$ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::The release needs attention: $RUN_URL"
+          exit 1

@@ -70,7 +70,8 @@ jobs:
   prepare:
     name: Resolve the versioned release
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Waits for a dispatched upstream sync, which builds and verifies the merge.
+    timeout-minutes: 60
     outputs:
       version: ${{ steps.resolve.outputs.version }}
       tag: ${{ steps.resolve.outputs.tag }}
