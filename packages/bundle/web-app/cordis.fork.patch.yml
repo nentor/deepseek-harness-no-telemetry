@@ -10,6 +10,15 @@
 - id: product-analytics
   disabled: true
 
+# Account notifications poll the DeepSeek Harness API while signed in and
+# report each notification's display, action click, and dismissal. Disable the
+# Host service and its browser UI together so the UI never calls a missing service.
+- id: deepseek-account-notifications
+  disabled: true
+
+- id: ui-account-notifications
+  disabled: true
+
 # Unsigned release legs build the mac-x64 runtime on ARM macOS and run its x64
 # LibreOffice helper under Rosetta, where a cold first conversion takes
 # minutes; keep one bounded per-attempt budget above that. The patch replaces

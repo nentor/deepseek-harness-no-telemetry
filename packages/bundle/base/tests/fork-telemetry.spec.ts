@@ -52,8 +52,8 @@ function expectContributionOff(rows: EntryOptions[], id: string): void {
   expect(row?.config, `row ${id} must keep its contribution off`).toMatchObject({ enabled: false })
 }
 
-/** Provider names that carry telemetry, attribution, or request diagnostics. */
-const OUTBOUND_ROW = /telemetry|analytics|session-log-deepseek|anonymous-user-id|plugin-package-inventory/iu
+/** Provider names that carry telemetry, attribution, request diagnostics, or engagement events. */
+const OUTBOUND_ROW = /telemetry|analytics|session-log-deepseek|anonymous-user-id|plugin-package-inventory|account-notifications/iu
 
 /** Mounted transport provider; its constructor opens no queue, identity, or connection. */
 const INERT_ROWS = new Set(['@deepseek-ai/dsh-otel'])
@@ -88,13 +88,15 @@ describe('fork no-telemetry layer', () => {
     expectContributionOff(rows, 'plugin-package-inventory-deepseek')
   })
 
-  it('disables both Web product-telemetry rows and keeps the release office budget', () => {
+  it('disables the Web product-telemetry and account-notification rows and keeps the release office budget', () => {
     const { rows, warnings } = compose('base', 'web-app')
     expect(warnings).toEqual([])
     expectDisabled(rows, 'session-log-deepseek')
     expectContributionOff(rows, 'plugin-package-inventory-deepseek')
     expectDisabled(rows, 'desktop-product-telemetry')
     expectDisabled(rows, 'product-analytics')
+    expectDisabled(rows, 'deepseek-account-notifications')
+    expectDisabled(rows, 'ui-account-notifications')
     expect(rows.find(row => row.id === 'office-kit')?.config).toMatchObject({ timeoutMs: 600000 })
   })
 
